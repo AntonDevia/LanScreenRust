@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffd332">
+  <title>Просмотр · LanScreenRust</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/viewer.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/" aria-label="LanScreenRust"><span class="brand-icon"><svg><use href="/icons.svg#screen"/></svg></span>LanScreen<span>Rust</span></a>
+      <a id="back-client" class="button small" href="/" hidden>Панель клиента</a>
+      <span class="local-pill"><i></i>Локальная сеть</span>
+    </div>
+  </header>
+  <main class="shell viewer-shell">
+    <section class="viewer-heading">
+      <div><p class="view-label" id="viewer-host">LanScreenRust</p><h1>Просмотр эфира.</h1></div>
+      <div class="status-tag" id="viewer-state" data-state="idle"><i></i><span>Подключение…</span></div>
+    </section>
+    <section class="player card" id="player" aria-label="Проигрыватель">
+      <div class="screen-area">
+        <video id="video" playsinline muted></video>
+        <audio id="system-audio"></audio>
+        <audio id="mic-audio"></audio>
+        <div class="screen-overlay" id="screen-overlay">
+          <span class="tile-icon"><svg><use href="/icons.svg#screen"/></svg></span>
+          <p id="screen-message" role="status">Подключение к ведущему…</p>
+          <button class="button primary" id="play" hidden><svg><use href="/icons.svg#play"/></svg>Смотреть эфир</button>
+        </div>
+        <div class="metrics" id="metrics" hidden><span id="resolution"></span><span id="actual-fps"></span></div>
+      </div>
+      <div class="player-toolbar">
+        <button class="button small" id="disconnect" hidden><svg><use href="/icons.svg#stop"/></svg>Отключиться</button>
+        <button class="button small" id="enable-audio" hidden><svg><use href="/icons.svg#sound"/></svg>Включить звук</button>
+        <label class="fullscreen-volume"><svg aria-hidden="true"><use href="/icons.svg#sound"/></svg><input id="fullscreen-system" aria-label="Громкость компьютера" type="range" min="0" max="100" value="75"></label>
+        <label class="fullscreen-volume"><svg aria-hidden="true"><use href="/icons.svg#mic"/></svg><input id="fullscreen-mic" aria-label="Громкость микрофона" type="range" min="0" max="100" value="75"></label>
+        <span id="latency" class="field-note"></span>
+        <button class="button small" id="fullscreen"><svg><use href="/icons.svg#expand"/></svg>Полный экран</button>
+      </div>
+    </section>
+    <div class="viewer-settings">
+      <section class="folder card accent-purple">
+        <header><span class="tile-icon"><svg><use href="/icons.svg#sound"/></svg></span><div><h3>Громкость</h3><p>Системный звук и микрофон</p></div></header>
+        <label class="range-label" for="volume-system">Звук компьютера <output id="system-value">75%</output></label>
+        <input id="volume-system" type="range" min="0" max="100" value="75">
+        <label class="range-label" for="volume-mic">Микрофон <output id="mic-value">75%</output></label>
+        <input id="volume-mic" type="range" min="0" max="100" value="75">
+        <label id="sink-label" hidden>Устройство вывода<select id="sink"><option value="">По умолчанию</option></select></label>
+      </section>
+      <section class="folder card accent-lime">
+        <header><span class="tile-icon"><svg><use href="/icons.svg#bolt"/></svg></span><div><h3>Буфер</h3><p>Время запаса задаёт ведущий</p></div></header>
+        <p class="range-label">Буфер ведущего <output id="buffer-value">—</output></p>
+        <button class="button small" id="test-view" hidden><svg><use href="/icons.svg#bolt"/></svg>Замерить сеть</button>
+        <p class="field-note" id="test-result" role="status"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
