@@ -1,17 +1,15 @@
 use crate::{ApiError, App, lan, platform, stream, update};
 use axum::{Json, extract::State};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
-const INK: Color32 = Color32::from_rgb(23, 22, 21);
-const PAPER: Color32 = Color32::from_rgb(255, 252, 245);
-const CANVAS: Color32 = Color32::from_rgb(245, 239, 228);
-const YELLOW: Color32 = Color32::from_rgb(255, 211, 44);
-const LIME: Color32 = Color32::from_rgb(215, 237, 121);
-const PURPLE: Color32 = Color32::from_rgb(182, 161, 251);
-const PINK: Color32 = Color32::from_rgb(255, 151, 182);
+mod theme;
+use theme::{
+    CANVAS, INK, Icon, LIME, PAPER, PINK, PURPLE, YELLOW, bold, button, folder, panel, pill, tile,
+    title,
+};
 
 pub fn run(app: App, url: String) -> eframe::Result<()> {
     let runtime = tokio::runtime::Handle::current();
@@ -19,17 +17,12 @@ pub fn run(app: App, url: String) -> eframe::Result<()> {
         "LanScreenRust",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1080.0, 800.0])
+                .with_inner_size([1180.0, 880.0])
                 .with_min_inner_size([760.0, 570.0]),
             ..Default::default()
         },
         Box::new(move |creation| {
-            let mut visuals = egui::Visuals::light();
-            visuals.panel_fill = CANVAS;
-            visuals.window_fill = PAPER;
-            visuals.override_text_color = Some(INK);
-            visuals.selection.bg_fill = PURPLE;
-            creation.egui_ctx.set_visuals(visuals);
+            theme::apply(&creation.egui_ctx);
             Ok(Box::new(Desktop::new(app, runtime, url)))
         }),
     )
@@ -48,6 +41,7 @@ enum Event {
     Measured(Result<(), ApiError>),
     Started(Result<(), ApiError>),
     Viewer(ViewerState),
+    ViewerAction(ViewerAction),
     Checked(Result<Option<update::Release>, String>),
     Updating(Result<(), String>),
 }
@@ -58,6 +52,20 @@ struct ViewerState {
     state: String,
     reserve: String,
     outputs: Vec<(String, String)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ViewerAction {
+    ToggleFullscreen,
+    ExitFullscreen,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ViewerMessage {
+    Control { action: ViewerAction },
+    State(ViewerState),
 }
 
 struct Desktop {
@@ -77,6 +85,7 @@ struct Desktop {
     measuring: bool,
     test_target: String,
     address_index: usize,
+    copied_until: f64,
     watch_target: String,
     surface_url: Option<String>,
     surface: Option<WebView>,
@@ -85,6 +94,7 @@ struct Desktop {
     surface_scale: f32,
     viewer: ViewerState,
     viewer_values: Option<(u8, u8, String)>,
+    viewer_fullscreen: Option<bool>,
     volume: [u8; 2],
     sink: String,
     fullscreen: bool,
@@ -126,6 +136,7 @@ impl Desktop {
             measuring: false,
             test_target: String::new(),
             address_index: 0,
+            copied_until: 0.0,
             watch_target: String::new(),
             surface_url: None,
             surface: None,
@@ -138,6 +149,7 @@ impl Desktop {
             surface_scale: 0.0,
             viewer: ViewerState::default(),
             viewer_values: None,
+            viewer_fullscreen: None,
             volume: [75, 75],
             sink: String::new(),
             fullscreen: false,
@@ -270,7 +282,19 @@ impl Desktop {
         self.surface_url = None;
         self.surface_rect = None;
         self.viewer_values = None;
+        self.viewer_fullscreen = None;
         self.viewer = ViewerState::default();
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.fullscreen == enabled || (enabled && self.surface.is_none()) {
+            return;
+        }
+        self.fullscreen = enabled;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
+        if enabled && let Some(surface) = &self.surface {
+            let _ = surface.focus();
+        }
     }
 
     fn events(&mut self, ctx: &egui::Context) {
@@ -314,6 +338,11 @@ impl Desktop {
                         .map_or_else(String::new, |error| error.to_string());
                 }
                 Event::Viewer(data) => self.viewer = data,
+                Event::ViewerAction(action) if self.page == Page::Watch => match action {
+                    ViewerAction::ToggleFullscreen => self.set_fullscreen(ctx, !self.fullscreen),
+                    ViewerAction::ExitFullscreen => self.set_fullscreen(ctx, false),
+                },
+                Event::ViewerAction(_) => {}
                 Event::Checked(result) => {
                     self.checking = false;
                     match result {
@@ -338,29 +367,49 @@ impl Desktop {
 
     fn navigation(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("navigation")
-            .frame(panel(PAPER).inner_margin(12))
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(19, 12))
+                    .stroke(egui::Stroke::new(2.0_f32, INK)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.heading(RichText::new("LanScreenRust").strong().size(22.0));
-                    ui.add_space(16.0);
-                    for (page, label) in [
-                        (Page::Broadcast, "Трансляция"),
-                        (Page::Watch, "Просмотр"),
-                        (Page::Network, "Сеть"),
-                    ] {
-                        if button(
-                            ui,
-                            label,
-                            if self.page == page { YELLOW } else { PAPER },
-                            true,
-                        ) {
-                            self.page = page;
-                            self.notice.clear();
-                            if page != Page::Broadcast && self.peers.is_empty() && !self.searching {
-                                self.discover();
-                            }
-                        }
-                    }
+                    tile(ui, Icon::Screen, YELLOW);
+                    ui.label(bold("LanScreen", 23.0));
+                    ui.add_space(-7.0);
+                    ui.label(bold("Rust", 23.0).color(Color32::from_rgb(93, 66, 169)));
+                    ui.add_space(14.0);
+                    egui::Frame::new()
+                        .fill(CANVAS)
+                        .corner_radius(11)
+                        .stroke(egui::Stroke::new(1.7_f32, INK))
+                        .inner_margin(5)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for (page, label) in [
+                                    (Page::Broadcast, "Трансляция"),
+                                    (Page::Watch, "Просмотр"),
+                                    (Page::Network, "Сеть"),
+                                ] {
+                                    if button(
+                                        ui,
+                                        label,
+                                        if self.page == page { INK } else { PAPER },
+                                        true,
+                                    ) {
+                                        self.page = page;
+                                        self.notice.clear();
+                                        if page != Page::Broadcast
+                                            && self.peers.is_empty()
+                                            && !self.searching
+                                        {
+                                            self.discover();
+                                        }
+                                    }
+                                }
+                            });
+                        });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.checking {
                             "Проверка…"
@@ -381,60 +430,67 @@ impl Desktop {
             });
     }
 
-    fn broadcast(&mut self, ui: &mut egui::Ui) {
-        let current = self.app.current();
-        let summary = current.as_ref().map(|session| session.summary());
-        panel(YELLOW).show(ui, |ui| {
+    fn broadcast(&mut self, ui: &mut egui::Ui, summary: Option<&stream::Summary>) {
+        panel(YELLOW).inner_margin(22).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new(match summary.as_ref().map(|summary| summary.state) {
-                    Some("live") => "● В эфире",
-                    Some("starting") => "● Запускаем захват",
-                    Some("error") => "Ошибка захвата",
-                    _ => "Локальная сеть",
-                })
-                .strong(),
-            );
-            ui.heading(RichText::new("Трансляция экрана.").size(46.0).strong());
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Ссылка для зрителей");
-                let selected = self.app.addresses.get(self.address_index);
-                egui::ComboBox::from_id_salt("share")
-                    .width(225.0)
-                    .selected_text(selected.map_or("Нет локального IPv4", String::as_str))
-                    .show_ui(ui, |ui| {
-                        for (index, address) in self.app.addresses.iter().enumerate() {
-                            ui.selectable_value(&mut self.address_index, index, address);
-                        }
-                    });
-                if let Some(address) = self.app.addresses.get(self.address_index)
-                    && button(ui, "Копировать", PAPER, true)
-                {
-                    ui.ctx().copy_text(address.clone());
-                }
-                if button(ui, "Предпросмотр", PAPER, true) {
-                    self.connect(None);
+            let (label, indicator) = match summary.as_ref().map(|summary| summary.state) {
+                Some("live") => ("В эфире", LIME),
+                Some("starting") => ("Запускаем захват", YELLOW),
+                Some("error") => ("Ошибка захвата", PINK),
+                _ => ("Локальная сеть", LIME),
+            };
+            if ui.available_width() >= 930.0 {
+                ui.columns(3, |columns| {
+                    pill(&mut columns[0], label, indicator);
+                    columns[0].add_space(1.0);
+                    columns[0].label(bold("Трансляция\nэкрана.", 51.0));
+                    columns[0].label("Изображение и звук по вашей локальной сети.");
+                    columns[1].add_space(22.0);
+                    columns[1].vertical_centered(theme::monitor_illustration);
+                    columns[2].add_space(55.0);
+                    self.share_link(&mut columns[2]);
+                });
+            } else {
+                pill(ui, label, indicator);
+                ui.label(bold("Трансляция экрана.", 46.0));
+                self.share_link(ui);
+            }
+        });
+        ui.add_space(16.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold("Настройки эфира", 27.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.refreshing {
+                    "Обновляем…"
+                } else {
+                    "Обновить источники"
+                };
+                if button(ui, label, PAPER, !self.refreshing) {
+                    self.refresh_sources();
                 }
             });
         });
-        ui.add_space(14.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Настройки эфира");
-            if button(ui, "Обновить источники", PAPER, !self.refreshing) {
-                self.refresh_sources();
-            }
-        });
-        ui.add_space(8.0);
+        ui.add_space(3.0);
         ui.columns(2, |columns| {
-            panel(PAPER).show(&mut columns[0], |ui| self.source_controls(ui));
-            panel(PAPER).show(&mut columns[1], |ui| self.quality_controls(ui));
+            folder(&mut columns[0], LIME, |ui| {
+                ui.set_min_height(218.0);
+                self.source_controls(ui);
+            });
+            folder(&mut columns[1], PURPLE, |ui| {
+                ui.set_min_height(218.0);
+                self.quality_controls(ui);
+            });
         });
-        ui.add_space(12.0);
-        panel(PAPER).show(ui, |ui| self.audio_controls(ui));
-        ui.add_space(13.0);
+        ui.add_space(10.0);
+        folder(ui, PINK, |ui| self.audio_controls(ui));
+        ui.add_space(8.0);
+    }
+
+    fn broadcast_actions(&mut self, ui: &mut egui::Ui, summary: Option<&stream::Summary>) {
         ui.horizontal_wrapped(|ui| {
-            let label = if summary.as_ref().is_some_and(|s| s.state != "error") {
+            let label = if self.starting {
+                "Подготовка…"
+            } else if summary.is_some_and(|s| s.state != "error") {
                 "Применить настройки"
             } else {
                 "Начать трансляцию"
@@ -447,7 +503,7 @@ impl Desktop {
             ) {
                 self.start();
             }
-            if let Some(summary) = &summary {
+            if let Some(summary) = summary {
                 if button(ui, "Завершить", PINK, !self.starting)
                     && let Some(session) = self.app.session.lock().unwrap().take()
                 {
@@ -470,17 +526,55 @@ impl Desktop {
             }
         });
         if let Some(summary) = summary {
-            if let Some(error) = summary.error {
+            if let Some(error) = &summary.error {
                 ui.colored_label(Color32::DARK_RED, error);
             }
-            for warning in summary.warnings {
+            for warning in &summary.warnings {
                 ui.colored_label(Color32::DARK_RED, warning);
             }
         }
+        if !self.notice.is_empty() {
+            ui.label(&self.notice);
+        }
+    }
+
+    fn share_link(&mut self, ui: &mut egui::Ui) {
+        ui.label(bold("Ссылка для зрителей", 14.0));
+        let selected = self.app.addresses.get(self.address_index);
+        egui::ComboBox::from_id_salt("share")
+            .width(ui.available_width().min(245.0))
+            .selected_text(selected.map_or("Нет локального IPv4", String::as_str))
+            .show_ui(ui, |ui| {
+                for (index, address) in self.app.addresses.iter().enumerate() {
+                    ui.selectable_value(&mut self.address_index, index, address);
+                }
+            });
+        ui.horizontal_wrapped(|ui| {
+            let now = ui.input(|input| input.time);
+            let copied = now < self.copied_until;
+            if let Some(address) = self.app.addresses.get(self.address_index)
+                && button(
+                    ui,
+                    if copied {
+                        "Скопировано"
+                    } else {
+                        "Копировать"
+                    },
+                    if copied { LIME } else { PAPER },
+                    true,
+                )
+            {
+                ui.ctx().copy_text(address.clone());
+                self.copied_until = now + 1.4;
+            }
+            if button(ui, "Предпросмотр", PAPER, true) {
+                self.connect(None);
+            }
+        });
     }
 
     fn source_controls(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Источник", LIME);
+        title(ui, "Источник", "Что увидит зритель", LIME, Icon::Screen);
         let Some(sources) = &self.sources else {
             ui.label("Загрузка источников…");
             return;
@@ -503,18 +597,24 @@ impl Desktop {
             ),
             ("Тестовый сигнал", stream::Source::Test),
         ];
-        ui.horizontal_wrapped(|ui| {
-            for (label, source) in source_types {
-                if matches!(source, stream::Source::Test) && !self.app.diagnostics {
-                    continue;
+        egui::Grid::new("source-modes")
+            .num_columns(2)
+            .spacing([12.0, 9.0])
+            .show(ui, |ui| {
+                let choices = source_types.into_iter().filter(|(_, source)| {
+                    self.app.diagnostics || !matches!(source, stream::Source::Test)
+                });
+                for (index, (label, source)) in choices.enumerate() {
+                    let selected = std::mem::discriminant(&source)
+                        == std::mem::discriminant(&self.settings.source);
+                    if button(ui, label, if selected { LIME } else { PAPER }, true) && !selected {
+                        self.settings.source = source;
+                    }
+                    if index % 2 == 1 {
+                        ui.end_row();
+                    }
                 }
-                let selected = std::mem::discriminant(&source)
-                    == std::mem::discriminant(&self.settings.source);
-                if button(ui, label, if selected { LIME } else { PAPER }, true) && !selected {
-                    self.settings.source = source;
-                }
-            }
-        });
+            });
         ui.add_space(8.0);
         match &mut self.settings.source {
             stream::Source::Monitor { id } => choices(
@@ -557,77 +657,77 @@ impl Desktop {
     }
 
     fn quality_controls(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Качество и буфер", PURPLE);
-        egui::Grid::new("quality")
-            .num_columns(2)
-            .spacing([12.0, 9.0])
-            .show(ui, |ui| {
-                ui.label("Разрешение");
-                choices(
-                    ui,
-                    "height",
-                    &mut self.settings.height,
-                    [
-                        (720, "HD · 720p"),
-                        (1080, "Full HD · 1080p"),
-                        (1440, "QHD · 1440p"),
-                        (2160, "4K · 2160p"),
-                    ],
-                );
-                ui.end_row();
-                ui.label("Кадров в секунду");
-                choices(
-                    ui,
-                    "fps",
-                    &mut self.settings.fps,
-                    [
-                        (30, "30 FPS"),
-                        (60, "60 FPS"),
-                        (120, "120 FPS"),
-                        (200, "200 FPS"),
-                    ],
-                );
-                ui.end_row();
-                ui.label("Видео, Мбит/с");
-                ui.add(
-                    egui::DragValue::new(&mut self.settings.video_mbps)
-                        .range(1.0..=stream::MAX_VIDEO_MBPS)
-                        .speed(0.1)
-                        .max_decimals(1),
-                );
-                ui.end_row();
-                ui.label("Кодировщик");
-                choices(
-                    ui,
-                    "encoder",
-                    &mut self.settings.encoder,
-                    [
-                        ("auto", "Автоматически"),
-                        ("nvenc", "NVIDIA NVENC"),
-                        ("qsv", "Intel Quick Sync"),
-                        ("amf", "AMD AMF"),
-                        ("software", "Процессор · x264"),
-                    ]
-                    .map(|(value, label)| (value.to_owned(), label)),
-                );
-                ui.end_row();
-                ui.label("Буфер зрителей");
-                let response = ui.add(
-                    egui::Slider::new(&mut self.settings.buffer_ms, 100..=5000)
-                        .suffix(" мс")
-                        .step_by(50.0),
-                );
-                if response.changed()
-                    && let Some(session) = self.app.current()
-                    && let Err(error) = session.set_buffer(self.settings.buffer_ms)
-                {
-                    self.notice = error.to_string();
-                }
-                if response.drag_stopped() || response.lost_focus() {
-                    save_settings(&self.settings);
-                }
-                ui.end_row();
-            });
+        title(
+            ui,
+            "Качество и буфер",
+            "Разрешение, FPS, битрейт и запас",
+            PURPLE,
+            Icon::Bolt,
+        );
+        ui.columns(2, |columns| {
+            columns[0].label(bold("Разрешение", 13.0));
+            choices(
+                &mut columns[0],
+                "height",
+                &mut self.settings.height,
+                [
+                    (720, "HD · 720p"),
+                    (1080, "Full HD · 1080p"),
+                    (1440, "QHD · 1440p"),
+                    (2160, "4K · 2160p"),
+                ],
+            );
+            columns[1].label(bold("Кадров в секунду", 13.0));
+            choices(
+                &mut columns[1],
+                "fps",
+                &mut self.settings.fps,
+                [
+                    (30, "30 FPS"),
+                    (60, "60 FPS"),
+                    (120, "120 FPS"),
+                    (200, "200 FPS"),
+                ],
+            );
+            columns[0].label(bold("Видео, Мбит/с", 13.0));
+            columns[0].add(
+                egui::DragValue::new(&mut self.settings.video_mbps)
+                    .range(1.0..=stream::MAX_VIDEO_MBPS)
+                    .speed(0.1)
+                    .max_decimals(1),
+            );
+            columns[1].label(bold("Кодировщик", 13.0));
+            choices(
+                &mut columns[1],
+                "encoder",
+                &mut self.settings.encoder,
+                [
+                    ("auto", "Автоматически"),
+                    ("nvenc", "NVIDIA NVENC"),
+                    ("qsv", "Intel Quick Sync"),
+                    ("amf", "AMD AMF"),
+                    ("software", "Процессор · x264"),
+                ]
+                .map(|(value, label)| (value.to_owned(), label)),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(bold("Буфер зрителей", 13.0));
+            let response = ui.add(
+                egui::Slider::new(&mut self.settings.buffer_ms, 100..=5000)
+                    .suffix(" мс")
+                    .step_by(50.0),
+            );
+            if response.changed()
+                && let Some(session) = self.app.current()
+                && let Err(error) = session.set_buffer(self.settings.buffer_ms)
+            {
+                self.notice = error.to_string();
+            }
+            if response.drag_stopped() || response.lost_focus() {
+                save_settings(&self.settings);
+            }
+        });
         ui.checkbox(
             &mut self.settings.auto,
             "Подбирать качество по замерам сети",
@@ -635,7 +735,7 @@ impl Desktop {
     }
 
     fn audio_controls(&mut self, ui: &mut egui::Ui) {
-        title(ui, "Звук", PINK);
+        title(ui, "Звук", "Системный звук и микрофон", PINK, Icon::Sound);
         let Some(sources) = &self.sources else {
             return;
         };
@@ -665,28 +765,52 @@ impl Desktop {
     }
 
     fn watch(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        if !self.fullscreen {
-            ui.heading(RichText::new("Просмотр эфира.").size(34.0).strong());
+        let connected = self.surface_url.is_some();
+        if connected {
+            ui.label(bold("Просмотр эфира", 27.0));
+        } else {
+            panel(PURPLE).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    tile(ui, Icon::Play, PAPER);
+                    ui.label(bold("Смотреть трансляцию.", 43.0));
+                });
+            });
+            ui.add_space(13.0);
+        }
+        let connect_controls = |ui: &mut egui::Ui, app: &mut Desktop| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Адрес ведущего");
+                ui.label(bold("Адрес ведущего", 14.0));
                 let submitted = ui
                     .add(
-                        egui::TextEdit::singleline(&mut self.watch_target)
+                        egui::TextEdit::singleline(&mut app.watch_target)
                             .hint_text("192.168.1.15:42040")
                             .desired_width(225.0),
                     )
                     .lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if button(ui, "Подключиться", YELLOW, true) || submitted {
-                    let target = self.watch_target.clone();
-                    self.connect(Some(&target));
+                    let target = app.watch_target.clone();
+                    app.connect(Some(&target));
                 }
-                if button(ui, "Найти устройства", PAPER, !self.searching) {
-                    self.discover();
+                let label = if app.searching {
+                    "Поиск…"
+                } else {
+                    "Найти устройства"
+                };
+                if button(ui, label, PAPER, !app.searching) {
+                    app.discover();
                 }
             });
-            if self.surface_url.is_none() {
-                for peer in self.peers.clone() {
+        };
+        if connected {
+            connect_controls(ui, self);
+        } else {
+            folder(ui, LIME, |ui| connect_controls(ui, self));
+            for peer in self.peers.clone() {
+                ui.add_space(5.0);
+                panel(PAPER).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
                         if button(ui, &peer.name, if peer.live { LIME } else { PAPER }, true) {
                             self.watch_target = peer.url.clone();
@@ -694,7 +818,7 @@ impl Desktop {
                         }
                         ui.label(peer.url);
                     });
-                }
+                });
             }
         }
         if self.surface_url.is_none() {
@@ -703,21 +827,12 @@ impl Desktop {
         ui.horizontal_wrapped(|ui| {
             if button(ui, "Отключиться", PINK, true) {
                 self.close_surface();
-                self.fullscreen = false;
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                self.set_fullscreen(ui.ctx(), false);
             }
-            let label = if self.fullscreen {
-                "Выйти из полного экрана"
-            } else {
-                "Полный экран"
-            };
-            if button(ui, label, PAPER, self.surface_url.is_some()) {
-                self.fullscreen = !self.fullscreen;
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            if button(ui, "Полный экран", YELLOW, self.surface.is_some()) {
+                self.set_fullscreen(ui.ctx(), true);
             }
-            ui.label(&self.viewer.name);
+            ui.label(bold(&self.viewer.name, 14.0));
             ui.label(&self.viewer.state);
             ui.label(&self.viewer.reserve);
         });
@@ -745,23 +860,39 @@ impl Desktop {
         if !self.notice.is_empty() {
             ui.label(&self.notice);
         }
-        let rect = ui
-            .allocate_space(ui.available_size().max(egui::vec2(4.0, 4.0)))
-            .1;
-        let scale = ui.ctx().pixels_per_point();
+        let rect = panel(INK)
+            .inner_margin(2)
+            .show(ui, |ui| {
+                ui.allocate_space(ui.available_size().max(egui::vec2(4.0, 4.0)))
+                    .1
+            })
+            .inner;
+        self.show_surface(ui.ctx(), frame, rect);
+    }
+
+    fn show_surface(&mut self, ctx: &egui::Context, frame: &eframe::Frame, rect: egui::Rect) {
+        let scale = ctx.pixels_per_point();
         if self.surface.is_none() {
-            let url = self.surface_url.clone().unwrap();
+            let Some(url) = self.surface_url.clone() else {
+                return;
+            };
             let prefix = format!("{}/watch?", self.origin);
             let tx = self.sender.clone();
+            let repaint = ctx.clone();
             let browser = WebViewBuilder::new_with_web_context(&mut self.web_context)
                 .with_url(&url)
                 .with_bounds(surface_bounds(rect, scale))
                 .with_navigation_handler(move |candidate| candidate.starts_with(&prefix))
                 .with_ipc_handler(move |request| {
                     if request.body().len() < 8192
-                        && let Ok(state) = serde_json::from_str(request.body())
+                        && let Ok(message) = serde_json::from_str(request.body())
                     {
-                        let _ = tx.send(Event::Viewer(state));
+                        let event = match message {
+                            ViewerMessage::State(state) => Event::Viewer(state),
+                            ViewerMessage::Control { action } => Event::ViewerAction(action),
+                        };
+                        let _ = tx.send(event);
+                        repaint.request_repaint();
                     }
                 })
                 .with_additional_browser_args("--autoplay-policy=no-user-gesture-required");
@@ -783,6 +914,14 @@ impl Desktop {
                 self.surface_rect = Some(rect);
                 self.surface_scale = scale;
             }
+            if !self.viewer.state.is_empty()
+                && self.viewer_fullscreen != Some(self.fullscreen)
+                && surface
+                    .evaluate_script(&format!("window.nativeFullscreen?.({})", self.fullscreen))
+                    .is_ok()
+            {
+                self.viewer_fullscreen = Some(self.fullscreen);
+            }
             let values = (self.volume[0], self.volume[1], self.sink.clone());
             if !self.viewer.state.is_empty() && self.viewer_values.as_ref() != Some(&values) {
                 let sink = serde_json::to_string(&values.2).unwrap_or_default();
@@ -799,11 +938,19 @@ impl Desktop {
 
     fn network(&mut self, ui: &mut egui::Ui) {
         panel(LIME).show(ui, |ui| {
-            ui.heading(RichText::new("Устройства в сети.").size(40.0).strong());
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                tile(ui, Icon::Network, PAPER);
+                ui.label(bold("Устройства в сети.", 43.0));
+            });
             ui.horizontal_wrapped(|ui| {
                 if button(
                     ui,
-                    "Найти устройства",
+                    if self.searching {
+                        "Поиск…"
+                    } else {
+                        "Найти устройства"
+                    },
                     PAPER,
                     !self.searching && !self.measuring,
                 ) {
@@ -820,12 +967,17 @@ impl Desktop {
             });
         });
         ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Замер по IPv4 и порту");
-            ui.text_edit_singleline(&mut self.test_target);
-            if button(ui, "Замерить", PAPER, !self.measuring && !self.searching) {
-                self.measure(vec![self.test_target.clone()]);
-            }
+        folder(ui, PURPLE, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(bold("Замер по IPv4 и порту", 14.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.test_target)
+                        .hint_text("192.168.1.15:42040"),
+                );
+                if button(ui, "Замерить", PAPER, !self.measuring && !self.searching) {
+                    self.measure(vec![self.test_target.clone()]);
+                }
+            });
         });
         let measured = self.app.lan.peers.lock().unwrap().clone();
         let mut rows: std::collections::BTreeMap<_, _> = measured
@@ -840,7 +992,7 @@ impl Desktop {
         for (url, name) in rows {
             ui.add_space(8.0);
             panel(PAPER).show(ui, |ui| {
-                ui.heading(name);
+                ui.label(bold(name, 19.0));
                 ui.label(&url);
                 if let Some(info) = measured.get(&url) {
                     ui.label(format!(
@@ -884,17 +1036,20 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.events(ctx);
-        if !self.fullscreen {
-            self.navigation(ctx);
+        if self.fullscreen && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.set_fullscreen(ctx, false);
         }
+        if self.fullscreen {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(Color32::BLACK))
+                .show(ctx, |ui| self.show_surface(ctx, frame, ui.max_rect()));
+            return;
+        }
+        self.navigation(ctx);
         if self.page != Page::Watch
             && let Some(surface) = &self.surface
         {
             let _ = surface.set_visible(false);
-        }
-        if self.fullscreen && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         if let Some(release) = self.release.clone() {
             egui::TopBottomPanel::top("update")
@@ -919,20 +1074,39 @@ impl eframe::App for Desktop {
                     });
                 });
         }
+        let summary = if self.page == Page::Broadcast {
+            let current = self.app.current().map(|session| session.summary());
+            egui::TopBottomPanel::bottom("stream-actions")
+                .frame(
+                    egui::Frame::new()
+                        .fill(PAPER)
+                        .inner_margin(egui::Margin::symmetric(22, 10))
+                        .stroke(egui::Stroke::new(2.0_f32, INK)),
+                )
+                .show(ctx, |ui| self.broadcast_actions(ui, current.as_ref()));
+            current
+        } else {
+            None
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(CANVAS).inner_margin(18))
+            .frame(
+                egui::Frame::new()
+                    .fill(CANVAS)
+                    .inner_margin(egui::Margin::symmetric(22, 16)),
+            )
             .show(ctx, |ui| {
                 if self.page == Page::Watch {
                     self.watch(ui, frame);
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| match self.page {
-                        Page::Broadcast => self.broadcast(ui),
+                        Page::Broadcast => self.broadcast(ui, summary.as_ref()),
                         Page::Network => self.network(ui),
                         Page::Watch => unreachable!(),
                     });
                 }
                 if !self.notice.is_empty()
-                    && (self.page != Page::Watch || self.surface_url.is_none())
+                    && (self.page == Page::Network
+                        || (self.page == Page::Watch && self.surface_url.is_none()))
                 {
                     ui.label(&self.notice);
                 }
@@ -1005,43 +1179,6 @@ fn device(
             .range(min..=max)
             .suffix(" кбит/с"),
     );
-}
-
-fn panel(fill: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .inner_margin(14)
-        .outer_margin(3)
-        .corner_radius(12)
-        .stroke(egui::Stroke::new(2.0_f32, INK))
-        .shadow(egui::Shadow {
-            offset: [4, 4],
-            blur: 0,
-            spread: 0,
-            color: INK,
-        })
-}
-
-fn title(ui: &mut egui::Ui, text: &str, color: Color32) {
-    ui.label(
-        RichText::new(text)
-            .size(18.0)
-            .strong()
-            .background_color(color),
-    );
-    ui.add_space(8.0);
-}
-
-fn button(ui: &mut egui::Ui, text: &str, color: Color32, enabled: bool) -> bool {
-    ui.add_enabled(
-        enabled,
-        egui::Button::new(RichText::new(text).strong())
-            .fill(color)
-            .corner_radius(6)
-            .min_size(egui::vec2(0.0, 28.0))
-            .stroke(egui::Stroke::new(1.5_f32, INK)),
-    )
-    .clicked()
 }
 
 fn config_path() -> Option<PathBuf> {

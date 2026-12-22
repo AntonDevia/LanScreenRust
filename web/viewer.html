@@ -22,7 +22,7 @@
       <div class="status-tag" id="viewer-state" data-state="idle"><i></i><span>Подключение…</span></div>
     </section>
     <section class="player card" id="player" aria-label="Проигрыватель">
-      <div class="screen-area">
+      <div class="screen-area" id="screen" tabindex="-1">
         <video id="video" playsinline muted></video>
         <audio id="system-audio"></audio>
         <audio id="mic-audio"></audio>
@@ -36,10 +36,8 @@
       <div class="player-toolbar">
         <button class="button small" id="disconnect" hidden><svg><use href="/icons.svg#stop"/></svg>Отключиться</button>
         <button class="button small" id="enable-audio" hidden><svg><use href="/icons.svg#sound"/></svg>Включить звук</button>
-        <label class="fullscreen-volume"><svg aria-hidden="true"><use href="/icons.svg#sound"/></svg><input id="fullscreen-system" aria-label="Громкость компьютера" type="range" min="0" max="100" value="75"></label>
-        <label class="fullscreen-volume"><svg aria-hidden="true"><use href="/icons.svg#mic"/></svg><input id="fullscreen-mic" aria-label="Громкость микрофона" type="range" min="0" max="100" value="75"></label>
         <span id="latency" class="field-note"></span>
-        <button class="button small" id="fullscreen"><svg><use href="/icons.svg#expand"/></svg>Полный экран</button>
+        <button class="button small" id="fullscreen" title="Выйти из полного экрана — Esc или двойной щелчок"><svg><use href="/icons.svg#expand"/></svg>Полный экран</button>
       </div>
     </section>
     <div class="viewer-settings">

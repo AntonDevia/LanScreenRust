@@ -5,7 +5,7 @@ const params = new URLSearchParams(location.search);
 const target = params.get('url');
 const embedded = params.has('surface') && typeof window.ipc?.postMessage === 'function';
 if (embedded) document.body.classList.add('media-surface');
-const player = $('player');
+const screen = $('screen');
 const video = $('video');
 const elements = { video, system: $('system-audio'), mic: $('mic-audio') };
 const running = new Map();
@@ -419,7 +419,6 @@ async function updateInfo() {
 
 function volume(name, id) {
   const slider = $(id);
-  const fullscreen = $(`fullscreen-${name}`);
   const output = $(`${name}-value`);
   const key = `lanplay-volume-${name}`;
   const preview = local && !target;
@@ -427,12 +426,10 @@ function volume(name, id) {
   else try { slider.value = localStorage.getItem(key) ?? slider.value; } catch {}
   const change = () => {
     const value = Number(slider.value);
-    fullscreen.value = value;
     elements[name].volume = value / 100;
     output.value = `${value}%`;
     if (!preview) try { localStorage.setItem(key, slider.value); } catch {}
   };
-  fullscreen.addEventListener('input', () => { slider.value = fullscreen.value; change(); });
   slider.addEventListener('input', change);
   change();
 }
@@ -450,11 +447,31 @@ $('enable-audio').addEventListener('click', () => {
   }
 });
 
-$('fullscreen').addEventListener('click', async () => {
+async function toggleFullscreen() {
+  if (embedded) {
+    window.ipc.postMessage(JSON.stringify({ action: 'toggle_fullscreen' }));
+    return;
+  }
   try {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await player.requestFullscreen();
+    if (document.fullscreenElement === screen) await document.exitFullscreen();
+    else {
+      await screen.requestFullscreen();
+      screen.focus({ preventScroll: true });
+    }
   } catch (error) { $('latency').textContent = error.message; }
+}
+
+$('fullscreen').addEventListener('click', toggleFullscreen);
+video.addEventListener('dblclick', toggleFullscreen);
+document.addEventListener('keydown', (event) => {
+  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (embedded && event.key === 'Escape' && document.body.classList.contains('video-fullscreen')) {
+    event.preventDefault();
+    window.ipc.postMessage(JSON.stringify({ action: 'exit_fullscreen' }));
+  } else if (event.code === 'KeyF' && (event.target === screen || event.target === video)) {
+    event.preventDefault();
+    toggleFullscreen();
+  }
 });
 
 async function outputs() {
@@ -493,6 +510,10 @@ outputs().catch(() => undefined);
 navigator.mediaDevices?.addEventListener('devicechange', () => outputs().catch(() => undefined));
 
 if (embedded) {
+  window.nativeFullscreen = (enabled) => {
+    document.body.classList.toggle('video-fullscreen', enabled);
+    if (enabled) screen.focus({ preventScroll: true });
+  };
   window.nativePlayback = (system, mic, sink) => {
     for (const [id, value] of [['volume-system', system], ['volume-mic', mic]]) {
       if ($(id).value !== String(value)) {
