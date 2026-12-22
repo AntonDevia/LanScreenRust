@@ -80,6 +80,7 @@ struct Desktop {
     watch_target: String,
     surface_url: Option<String>,
     surface: Option<WebView>,
+    web_context: wry::WebContext,
     surface_rect: Option<egui::Rect>,
     surface_scale: f32,
     viewer: ViewerState,
@@ -128,6 +129,11 @@ impl Desktop {
             watch_target: String::new(),
             surface_url: None,
             surface: None,
+            web_context: wry::WebContext::new(config_path().and_then(|path| {
+                let directory = path.parent()?.join("WebView");
+                std::fs::create_dir_all(&directory).ok()?;
+                Some(directory)
+            })),
             surface_rect: None,
             surface_scale: 0.0,
             viewer: ViewerState::default(),
@@ -736,7 +742,7 @@ impl Desktop {
             let url = self.surface_url.clone().unwrap();
             let prefix = format!("{}/watch?", self.origin);
             let tx = self.sender.clone();
-            let browser = WebViewBuilder::new()
+            let browser = WebViewBuilder::new_with_web_context(&mut self.web_context)
                 .with_url(&url)
                 .with_bounds(surface_bounds(rect, scale))
                 .with_navigation_handler(move |candidate| candidate.starts_with(&prefix))
@@ -903,7 +909,7 @@ impl eframe::App for Desktop {
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(18))
+            .frame(egui::Frame::new().fill(CANVAS).inner_margin(18))
             .show(ctx, |ui| {
                 if self.page == Page::Watch {
                     self.watch(ui, frame);

@@ -1,0 +1,35 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the tag
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version = "(.*?)"').Groups[1].Value
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'The release tag must match the Cargo package version.' }
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          cargo build --release --locked
+      - name: Package release
+        shell: pwsh
+        run: ./scripts/package.ps1
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag "dist/LanScreenRust-$tag-Windows-x64.zip" "target/release/lanscreenrust.exe" --verify-tag --title "LanScreenRust $tag" --generate-notes --latest

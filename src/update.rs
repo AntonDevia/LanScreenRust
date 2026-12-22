@@ -3,7 +3,7 @@ use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -113,15 +113,20 @@ pub async fn install(release: &Release) -> Result<(), String> {
     let pid = std::process::id();
     let helper = helper_path(directory, pid);
     let pending = pending_path(directory, pid);
-    let result = stage(release, &pending).await;
-    if let Err(error) = result {
-        return Err(error);
+    stage(release, &pending).await?;
+    let mut launch_args: Vec<_> = std::env::args_os().skip(1).collect();
+    if launch_args
+        .first()
+        .is_some_and(|arg| arg == "--clean-update-helper")
+    {
+        launch_args.drain(..2);
     }
     if let Err(error) = fs::copy(&executable, &helper).and_then(|_| {
         Command::new(&helper)
             .arg("--apply-update")
             .arg(pid.to_string())
             .arg(filename)
+            .args(launch_args)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
     }) {
@@ -224,7 +229,7 @@ pub fn run_if_helper() -> Option<Result<(), String>> {
             return Err("Неверный запуск программы обновления.".into());
         }
         wait_for_exit(pid)?;
-        replace(dir, name, pid)
+        replace(dir, name, pid, args.collect())
     })();
     Some(result)
 }
@@ -249,7 +254,7 @@ fn wait_for_exit(pid: u32) -> Result<(), String> {
     }
 }
 
-fn replace(dir: &Path, name: &Path, pid: u32) -> Result<(), String> {
+fn replace(dir: &Path, name: &Path, pid: u32, launch_args: Vec<OsString>) -> Result<(), String> {
     let executable = dir.join(name);
     let pending = pending_path(dir, pid);
     let backup = dir.join(format!(".lanscreenrust-backup-{pid}.exe"));
@@ -258,6 +263,7 @@ fn replace(dir: &Path, name: &Path, pid: u32) -> Result<(), String> {
         Command::new(&executable)
             .arg("--clean-update-helper")
             .arg(pid.to_string())
+            .args(&launch_args)
             .spawn()
     });
     match installed {
@@ -269,7 +275,7 @@ fn replace(dir: &Path, name: &Path, pid: u32) -> Result<(), String> {
             let _ = fs::remove_file(&executable);
             fs::rename(backup, &executable)
                 .map_err(|restore| format!("{error} · восстановление: {restore}"))?;
-            let _ = Command::new(executable).spawn();
+            let _ = Command::new(executable).args(launch_args).spawn();
             Err(error.to_string())
         }
     }
