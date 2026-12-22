@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const BOX_LIMIT: usize = 16 * 1024 * 1024;
+const BOX_LIMIT: usize = 32 * 1024 * 1024;
 const HISTORY_LIMIT: usize = 48 * 1024 * 1024;
 const HISTORY_SECONDS: f64 = 3.0;
 
@@ -24,6 +24,7 @@ struct Fragment {
     sync: bool,
     start: f64,
     end: f64,
+    samples: u32,
 }
 
 #[derive(Default)]
@@ -31,6 +32,8 @@ struct History {
     init: Option<(Bytes, Bytes)>,
     fragments: VecDeque<Fragment>,
     bytes: usize,
+    rate_sample: Option<(Instant, u32)>,
+    rate: Option<(Instant, f64)>,
 }
 
 pub struct Track {
@@ -52,6 +55,14 @@ impl Track {
         let mut history = self.history.lock().unwrap();
         let wire = fragment.wire.clone();
         let end = fragment.end;
+        let now = Instant::now();
+        let (measured_at, frames) = history.rate_sample.get_or_insert((now, 0));
+        let elapsed = now.duration_since(*measured_at).as_secs_f64();
+        *frames += fragment.samples;
+        if elapsed >= 1.0 {
+            history.rate = Some((now, *frames as f64 / elapsed));
+            history.rate_sample = Some((now, 0));
+        }
         history.bytes += wire.len();
         history.fragments.push_back(fragment);
         while let Some(first) = history.fragments.front() {
@@ -61,6 +72,16 @@ impl Track {
             history.bytes -= history.fragments.pop_front().unwrap().wire.len();
         }
         let _ = self.updates.send(wire);
+    }
+
+    pub fn fps(&self) -> Option<f64> {
+        self.history.lock().unwrap().rate.map(|(at, fps)| {
+            if at.elapsed().as_secs_f64() > 2.0 {
+                0.0
+            } else {
+                fps
+            }
+        })
     }
 
     pub fn subscribe(&self, viewers: Option<Arc<AtomicUsize>>) -> Option<Body> {
@@ -176,7 +197,7 @@ fn video_mime(moov: &[u8]) -> Option<String> {
     ))
 }
 
-fn timing(moof: &[u8]) -> Option<(u64, u64, bool)> {
+fn timing(moof: &[u8]) -> Option<(u64, u64, bool, u32)> {
     let traf = child(moof, b"traf")?;
     let decode_time = child(traf, b"tfdt")?;
     let start = if *decode_time.first()? == 1 {
@@ -226,7 +247,12 @@ fn timing(moof: &[u8]) -> Option<(u64, u64, bool)> {
     } else {
         default_duration as u64 * samples as u64
     };
-    Some((start, start + duration, sample_flags & 0x10000 == 0))
+    Some((
+        start,
+        start + duration,
+        sample_flags & 0x10000 == 0,
+        samples as u32,
+    ))
 }
 
 #[derive(Serialize)]
@@ -280,7 +306,7 @@ pub async fn receive(
                 pending = Some((time, bytes));
             }
             b"mdat" => {
-                let Some(((start, end, sync), mut moof)) = pending.take() else {
+                let Some(((start, end, sync, samples), mut moof)) = pending.take() else {
                     continue;
                 };
                 let start = start as f64 / scale;
@@ -303,6 +329,7 @@ pub async fn receive(
                     wire: record(1, &moof),
                     start,
                     end,
+                    samples,
                     sync: sync || !video,
                 });
                 if let Some(notify) = ready.take() {

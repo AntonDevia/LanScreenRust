@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "lanscreenrust"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-stream",
  "axum",
@@ -1526,6 +1526,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "wasapi",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "wry",
 ]

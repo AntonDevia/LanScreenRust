@@ -259,6 +259,7 @@ impl Desktop {
             }
         }
         self.close_surface();
+        self.volume = if target.is_none() { [0, 0] } else { [75, 75] };
         self.surface_url = Some(url.to_string());
         self.page = Page::Watch;
         self.notice.clear();
@@ -460,6 +461,11 @@ impl Desktop {
                         summary.settings.video_mbps,
                         summary.viewers
                     ));
+                    if let (Some(capture), Some(encoder), Some(fps)) =
+                        (&summary.capture, &summary.encoder, summary.encoded_fps)
+                    {
+                        ui.label(format!("{capture} / {encoder} · на выходе {fps:.0} FPS"));
+                    }
                 }
             }
         });
@@ -574,13 +580,18 @@ impl Desktop {
                     ui,
                     "fps",
                     &mut self.settings.fps,
-                    [(60, "60 FPS"), (120, "120 FPS"), (200, "200 FPS")],
+                    [
+                        (30, "30 FPS"),
+                        (60, "60 FPS"),
+                        (120, "120 FPS"),
+                        (200, "200 FPS"),
+                    ],
                 );
                 ui.end_row();
                 ui.label("Видео, Мбит/с");
                 ui.add(
                     egui::DragValue::new(&mut self.settings.video_mbps)
-                        .range(1.0..=180.0)
+                        .range(1.0..=stream::MAX_VIDEO_MBPS)
                         .speed(0.1)
                         .max_decimals(1),
                 );

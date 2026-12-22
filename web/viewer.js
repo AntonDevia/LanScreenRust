@@ -19,6 +19,7 @@ let buffering = true;
 let hasPlayed = false;
 let desiredBuffer = 1200;
 let lastFrames = 0;
+let lastDropped = 0;
 let lastSample = 0;
 let joinedAt = 0;
 const resumeMargin = 0.035;
@@ -62,6 +63,7 @@ function startTrack(name) {
     buffering = true;
     lastSample = 0;
     lastFrames = 0;
+    lastDropped = 0;
     $('actual-fps').textContent = '';
   } else {
     element.muted = true;
@@ -101,6 +103,47 @@ function waitEvent(element, success, signal) {
   });
 }
 
+// A large fMP4 record can span many HTTP reads. Copy each partial payload only once.
+class Records {
+  header = new Uint8Array(5);
+  headerBytes = 0;
+  payload = null;
+  payloadBytes = 0;
+
+  *read(chunk) {
+    let position = 0;
+    while (position < chunk.length) {
+      if (this.headerBytes < 5) {
+        const count = Math.min(5 - this.headerBytes, chunk.length - position);
+        this.header.set(chunk.subarray(position, position + count), this.headerBytes);
+        this.headerBytes += count;
+        position += count;
+        if (this.headerBytes < 5) return;
+      }
+      const size = new DataView(this.header.buffer).getUint32(1);
+      if (size > 34 * 1024 * 1024) throw new Error('Некорректный медиапакет.');
+      let payload;
+      if (!this.payload && chunk.length - position >= size) {
+        payload = chunk.subarray(position, position + size);
+        position += size;
+      } else {
+        this.payload ??= new Uint8Array(size);
+        const count = Math.min(size - this.payloadBytes, chunk.length - position);
+        this.payload.set(chunk.subarray(position, position + count), this.payloadBytes);
+        this.payloadBytes += count;
+        position += count;
+        if (this.payloadBytes < size) return;
+        payload = this.payload;
+      }
+      const type = this.header[0];
+      this.headerBytes = 0;
+      this.payload = null;
+      this.payloadBytes = 0;
+      yield { type, payload };
+    }
+  }
+}
+
 async function receive(track, name) {
   const signal = track.abort.signal;
   const opened = track.source.readyState === 'open' ? Promise.resolve() : waitEvent(track.source, 'sourceopen', signal);
@@ -111,26 +154,15 @@ async function receive(track, name) {
   await opened;
   const reader = response.body.getReader();
   try {
-    let waiting = new Uint8Array();
+    const records = new Records();
     let buffer;
     let blockCounter = 0;
     while (!signal.aborted) {
       const { value, done } = await reader.read();
       if (done) throw new Error('Поток прервался. Ожидаем новое подключение…');
-      const data = new Uint8Array(waiting.length + value.length);
-      data.set(waiting);
-      data.set(value, waiting.length);
-      const view = new DataView(data.buffer);
-      let position = 0;
-      while (data.length - position >= 5) {
-        const type = data[position];
-        const size = view.getUint32(position + 1);
-        if (size > 34 * 1024 * 1024) throw new Error('Некорректный медиапакет.');
-        if (position + 5 + size > data.length) break;
-        const bytes = data.subarray(position + 5, position + 5 + size);
-        position += 5 + size;
+      for (const { type, payload } of records.read(value)) {
         if (type === 0 && !buffer) {
-          const header = JSON.parse(new TextDecoder().decode(bytes));
+          const header = JSON.parse(new TextDecoder().decode(payload));
           if (!MediaSource.isTypeSupported(header.mime)) {
             const error = new Error(`Браузер не поддерживает кодек ${header.mime}. Проверьте воспроизведение в Edge или Chrome.`);
             error.unsupported = true;
@@ -139,7 +171,7 @@ async function receive(track, name) {
           buffer = track.source.addSourceBuffer(header.mime);
           buffer.timestampOffset = header.offset;
         } else if (type === 1 && buffer) {
-          buffer.appendBuffer(bytes);
+          buffer.appendBuffer(payload);
           await waitEvent(buffer, 'updateend', signal);
           track.ready = buffer.buffered.length > 0;
           blockCounter += 1;
@@ -154,7 +186,6 @@ async function receive(track, name) {
           throw new Error('Неизвестный формат потока.');
         }
       }
-      waiting = data.slice(position);
     }
   } finally { reader.cancel().catch(() => undefined); }
 }
@@ -286,16 +317,28 @@ function keepSynced() {
   }
   for (const name of ['system', 'mic']) {
     const audio = elements[name];
-    if (!running.get(name)?.ready) continue;
+    const track = running.get(name);
+    if (!track?.ready) continue;
     const targetTime = video.currentTime;
     const range = rangeAt(buffered(audio), targetTime);
     if (!range || video.paused || video.seeking || targetTime > range.end - .016) {
       audio.pause();
+      track.drift = 0;
       continue;
     }
     const difference = audio.currentTime - targetTime;
-    if (Math.abs(difference) > .085 || audio.paused) seek(audio, targetTime);
-    audio.playbackRate = difference > .025 ? .97 : difference < -.025 ? 1.03 : 1;
+    track.drift = (track.drift ?? 0) * .85 + difference * .15;
+    const justStarted = !audio.paused && track.alignAt && now >= track.alignAt && !audio.seeking;
+    if (justStarted) track.alignAt = 0;
+    if (audio.paused || (justStarted && Math.abs(difference) > .065) || Math.abs(track.drift) > .17) {
+      seek(audio, targetTime);
+      if (audio.paused) track.alignAt = now + 200;
+      track.drift = 0;
+      audio.playbackRate = 1;
+    } else {
+      // Isolated clock samples can jump under load. Correct sustained drift gradually.
+      audio.playbackRate = Math.abs(track.drift) < .045 ? 1 : 1 - Math.max(-.01, Math.min(.01, track.drift * .07));
+    }
     audio.muted = false;
     if (audio.paused && $('enable-audio').hidden) {
       audio.play().catch((error) => {
@@ -314,9 +357,12 @@ function keepSynced() {
     if (quality && now - lastSample > 1000) {
       const frames = quality.totalVideoFrames - quality.droppedVideoFrames;
       const fps = Math.round((frames - lastFrames) * 1000 / (now - lastSample));
-      $('actual-fps').textContent = lastSample && fps > 0 ? `${fps} FPS` : '';
+      const dropped = quality.droppedVideoFrames - lastDropped;
+      $('actual-fps').textContent = lastSample && (fps > 0 || dropped > 0)
+        ? `${Math.max(0, fps)} FPS${dropped > 0 ? ` · пропусков ${dropped}` : ''}` : '';
       lastSample = now;
       lastFrames = frames;
+      lastDropped = quality.droppedVideoFrames;
     }
   }
 }
@@ -376,13 +422,15 @@ function volume(name, id) {
   const fullscreen = $(`fullscreen-${name}`);
   const output = $(`${name}-value`);
   const key = `lanplay-volume-${name}`;
-  try { slider.value = localStorage.getItem(key) ?? slider.value; } catch {}
+  const preview = local && !target;
+  if (preview) slider.value = 0;
+  else try { slider.value = localStorage.getItem(key) ?? slider.value; } catch {}
   const change = () => {
     const value = Number(slider.value);
     fullscreen.value = value;
     elements[name].volume = value / 100;
     output.value = `${value}%`;
-    try { localStorage.setItem(key, slider.value); } catch {}
+    if (!preview) try { localStorage.setItem(key, slider.value); } catch {}
   };
   fullscreen.addEventListener('input', () => { slider.value = fullscreen.value; change(); });
   slider.addEventListener('input', change);

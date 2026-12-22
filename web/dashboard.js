@@ -191,7 +191,8 @@ function renderStatus(info) {
   if (state === 'live') {
     const { height, fps, video_mbps } = session.settings;
     const warnings = session.warnings.join(' · ');
-    message('broadcast-message', `${height}p · ${fps} FPS · до ${video_mbps} Мбит/с · зрителей: ${session.viewers}${warnings ? ` · ${warnings}` : ''}`, Boolean(warnings));
+    const output = session.encoded_fps == null ? '' : ` · ${session.capture} / ${session.encoder}, на выходе ${Math.round(session.encoded_fps)} FPS`;
+    message('broadcast-message', `${height}p · ${fps} FPS · до ${video_mbps} Мбит/с · зрителей: ${session.viewers}${output}${warnings ? ` · ${warnings}` : ''}`, Boolean(warnings));
   } else if (session?.error) {
     lastStatusError = session.error;
     message('broadcast-message', session.error, true);

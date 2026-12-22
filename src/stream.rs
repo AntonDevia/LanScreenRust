@@ -46,6 +46,8 @@ pub struct Settings {
     pub buffer_ms: u32,
 }
 
+pub const MAX_VIDEO_MBPS: f64 = 300.0;
+
 pub const fn default_buffer() -> u32 {
     1200
 }
@@ -62,8 +64,8 @@ impl Settings {
     pub fn validate(&self, diagnostics: bool) -> Result<(), ApiError> {
         validate_buffer(self.buffer_ms)?;
         if !matches!(self.height, 720 | 1080 | 1440 | 2160)
-            || !matches!(self.fps, 60 | 120 | 200)
-            || !(1.0..=180.0).contains(&self.video_mbps)
+            || !matches!(self.fps, 30 | 60 | 120 | 200)
+            || !(1.0..=MAX_VIDEO_MBPS).contains(&self.video_mbps)
             || !(64..=320).contains(&self.system_kbps)
             || !(32..=192).contains(&self.mic_kbps)
             || !matches!(
@@ -108,15 +110,19 @@ impl Settings {
             (2160, 200, 105.0),
             (2160, 120, 65.0),
             (2160, 60, 34.0),
+            (2160, 30, 18.0),
             (1440, 200, 42.0),
             (1440, 120, 25.0),
             (1440, 60, 15.0),
+            (1440, 30, 9.0),
             (1080, 200, 26.0),
             (1080, 120, 16.0),
             (1080, 60, 8.0),
+            (1080, 30, 5.0),
             (720, 200, 14.0),
             (720, 120, 8.0),
-            (720, 60, 1.0),
+            (720, 60, 3.0),
+            (720, 30, 1.0),
         ];
         let maximum = budget.min(self.video_mbps);
         if let Some((height, fps, _)) = profiles.into_iter().find(|&(height, fps, bitrate)| {
@@ -144,6 +150,7 @@ pub struct Session {
     error: Mutex<Option<String>>,
     warnings: Mutex<Vec<String>>,
     encoder: Mutex<Option<String>>,
+    capture: Mutex<Option<&'static str>>,
 }
 
 #[derive(Serialize)]
@@ -152,6 +159,8 @@ pub struct Summary {
     pub state: &'static str,
     pub settings: Settings,
     pub encoder: Option<String>,
+    pub capture: Option<&'static str>,
+    pub encoded_fps: Option<f64>,
     pub viewers: usize,
     pub uptime: f64,
     pub error: Option<String>,
@@ -184,6 +193,7 @@ impl Session {
             error: Mutex::default(),
             warnings: Mutex::default(),
             encoder: Mutex::default(),
+            capture: Mutex::default(),
         }
     }
 
@@ -207,6 +217,8 @@ impl Session {
             state,
             settings,
             encoder: self.encoder.lock().unwrap().clone(),
+            capture: *self.capture.lock().unwrap(),
+            encoded_fps: self.track("video").and_then(|track| track.fps()),
             viewers: self.viewers.load(Ordering::Relaxed),
             uptime: self.epoch.elapsed().as_secs_f64(),
             warnings: self.warnings.lock().unwrap().clone(),
@@ -428,37 +440,50 @@ async fn run_video(
         "amf" => &["amf"],
         _ => &["software"],
     };
-    let captures: &[bool] = if matches!(input, Input::Single(_) | Input::Window(_)) {
-        &[true, false]
+    let mut captures = Vec::new();
+    if matches!(input, Input::Single(_) | Input::Window(_)) {
+        captures.push(Capture::Wgc);
+    }
+    if let Input::Single(monitor) = input
+        && let Some((adapter, output)) = platform::dxgi_output(monitor.id)
+    {
+        captures.push(Capture::Dxgi { adapter, output });
+    }
+    captures.push(if matches!(input, Input::Test) {
+        Capture::Test
     } else {
-        &[false]
-    };
+        Capture::Gdi
+    });
     let mut errors = Vec::new();
-    for &wgc in captures {
-        for &encoder in encoders {
-            let track = Arc::new(Track::new(stop.child_token()));
-            let command = video_command(path, &session.settings, input, wgc, encoder);
-            let (tx, rx) = oneshot::channel();
-            let read = encode(command, &track, session.epoch, true, None, tx, None);
-            tokio::pin!(read);
-            let startup = tokio::select! {
-                biased;
-                _ = stop.cancelled() => return Ok(()),
-                result = &mut read => result,
-                ready = rx => {
-                    if ready.is_ok() {
-                        *session.video.lock().unwrap() = Some(track.clone());
-                        *session.encoder.lock().unwrap() = Some(encoder.to_owned());
-                        session.ready.store(true, Ordering::Relaxed);
-                        return read.await;
-                    }
-                    read.await
+    let mut plans: Vec<_> = captures
+        .into_iter()
+        .flat_map(|mode| encoders.iter().map(move |&encoder| (mode, encoder)))
+        .collect();
+    plans.sort_by_key(|&(_, encoder)| encoder == "software");
+    for (mode, encoder) in plans {
+        let track = Arc::new(Track::new(stop.child_token()));
+        let command = video_command(path, &session.settings, input, mode, encoder);
+        let (tx, rx) = oneshot::channel();
+        let read = encode(command, &track, session.epoch, true, None, tx, None);
+        tokio::pin!(read);
+        let startup = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            result = &mut read => result,
+            ready = rx => {
+                if ready.is_ok() {
+                    *session.video.lock().unwrap() = Some(track.clone());
+                    *session.encoder.lock().unwrap() = Some(encoder.to_owned());
+                    *session.capture.lock().unwrap() = Some(mode.label());
+                    session.ready.store(true, Ordering::Relaxed);
+                    return read.await;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(5)) => Err("Кодировщик не выдал кадры за 5 секунд.".into()),
-            };
-            if let Err(error) = startup {
-                errors.push(format!("{encoder} · {error}"));
+                read.await
             }
+            _ = tokio::time::sleep(Duration::from_secs(5)) => Err("Кодировщик не выдал кадры за 5 секунд.".into()),
+        };
+        if let Err(error) = startup {
+            errors.push(format!("{} / {encoder} · {error}", mode.label()));
         }
     }
     Err(format!(
@@ -470,6 +495,25 @@ async fn run_video(
             .collect::<Vec<_>>()
             .join(" / ")
     ))
+}
+
+#[derive(Clone, Copy)]
+enum Capture {
+    Wgc,
+    Dxgi { adapter: u32, output: u32 },
+    Gdi,
+    Test,
+}
+
+impl Capture {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Wgc => "WGC",
+            Self::Dxgi { .. } => "DXGI",
+            Self::Gdi => "GDI",
+            Self::Test => "Тест",
+        }
+    }
 }
 
 fn gdi(command: &mut Command, source: &str, monitor: Option<&platform::Monitor>, fps: &str) {
@@ -497,32 +541,63 @@ fn video_command(
     path: &Path,
     settings: &Settings,
     input: &Input,
-    wgc: bool,
+    mode: Capture,
     encoder: &str,
 ) -> Command {
     let mut command = ffmpeg(path);
     let width = settings.height * 16 / 9;
     let height = settings.height;
-    let fps = settings.fps.to_string();
-    let gpu = wgc && matches!(encoder, "nvenc" | "amf");
+    let refresh = match input {
+        Input::Single(monitor) => monitor.refresh_hz,
+        Input::Tiled(monitors) => monitors
+            .iter()
+            .map(|monitor| monitor.refresh_hz)
+            .collect::<Option<Vec<_>>>()
+            .and_then(|rates| rates.into_iter().max()),
+        _ => None,
+    };
+    let frame_rate = refresh.map_or(settings.fps, |hz| settings.fps.min(hz));
+    let fps = frame_rate.to_string();
+    let gpu = matches!(encoder, "nvenc" | "amf");
     let mut add_wgc = |source: &str| {
         let mut filter = format!(
             "gfxcapture={source}:width={width}:height={height}:resize_mode=scale_aspect:max_framerate={fps}"
         );
-        if gpu {
-            filter.push_str(",scale_d3d11=format=nv12");
-        } else {
+        if !gpu {
             filter.push_str(",hwdownload,format=bgra,format=yuv420p");
         }
         filter.push_str("[video]");
         command.args(["-filter_complex", &filter, "-map", "[video]"]);
     };
     match input {
-        Input::Single(monitor) if wgc => add_wgc(&format!("hmonitor={}", monitor.id)),
-        Input::Window(id) if wgc => add_wgc(&format!("hwnd={id}")),
+        Input::Single(monitor) if matches!(mode, Capture::Wgc) => {
+            add_wgc(&format!("hmonitor={}", monitor.id))
+        }
+        Input::Window(id) if matches!(mode, Capture::Wgc) => add_wgc(&format!("hwnd={id}")),
         Input::Single(monitor) => {
-            gdi(&mut command, "desktop", Some(monitor), &fps);
-            command.args(["-vf", &letterbox(width, height)]);
+            if let Capture::Dxgi { adapter, output } = mode {
+                let conversion =
+                    if gpu && monitor.width as u32 == width && monitor.height as u32 == height {
+                        String::new()
+                    } else {
+                        format!(",hwdownload,format=bgra,{}", letterbox(width, height))
+                    };
+                let filter =
+                    format!("ddagrab=output_idx={output}:framerate={fps}{conversion}[video]");
+                command.args([
+                    "-init_hw_device",
+                    &format!("d3d11va=capture:{adapter}"),
+                    "-filter_hw_device",
+                    "capture",
+                    "-filter_complex",
+                    &filter,
+                    "-map",
+                    "[video]",
+                ]);
+            } else {
+                gdi(&mut command, "desktop", Some(monitor), &fps);
+                command.args(["-vf", &letterbox(width, height)]);
+            }
         }
         Input::Window(id) => {
             gdi(&mut command, &format!("hwnd={id}"), None, &fps);
@@ -569,11 +644,15 @@ fn video_command(
         "-fps_mode",
         "cfr",
         "-g",
-        &(settings.fps / 2).to_string(),
+        &(frame_rate / 2).to_string(),
         "-bf",
         "0",
         "-profile:v",
-        "main",
+        if settings.video_mbps > 180.0 {
+            "high"
+        } else {
+            "main"
+        },
         "-b:v",
         &rate,
         "-maxrate",

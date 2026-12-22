@@ -66,8 +66,8 @@
             <header><span class="tile-icon"><svg><use href="/icons.svg#bolt"/></svg></span><div><h3>Качество видео</h3><p>Разрешение, частота и битрейт</p></div></header>
             <div class="fields">
               <label>Разрешение<select id="height"><option value="720">HD · 720p</option><option value="1080" selected>Full HD · 1080p</option><option value="1440">QHD · 1440p</option><option value="2160">4K · 2160p</option></select></label>
-              <label>Частота кадров<select id="fps"><option value="60" selected>60 FPS</option><option value="120">120 FPS</option><option value="200">200 FPS</option></select></label>
-              <label>Видео, Мбит/с<input id="video-rate" type="number" min="1" max="180" step="0.1" value="12" required></label>
+              <label>Частота кадров<select id="fps"><option value="30">30 FPS</option><option value="60" selected>60 FPS</option><option value="120">120 FPS</option><option value="200">200 FPS</option></select></label>
+              <label>Видео, Мбит/с<input id="video-rate" type="number" min="1" max="300" step="0.1" value="12" required></label>
               <label>Кодировщик<select id="encoder"><option value="auto">Автоматически</option><option value="nvenc">NVIDIA NVENC</option><option value="qsv">Intel Quick Sync</option><option value="amf">AMD AMF</option><option value="software">Процессор · x264</option></select></label>
               <label>Буфер зрителей, мс<input id="stream-buffer" type="number" min="100" max="5000" step="50" value="1200" required></label>
             </div>
