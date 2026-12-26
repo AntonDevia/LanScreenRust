@@ -1,3 +1,7 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod control;
 #[cfg(windows)]
 mod desktop;
 mod lan;
@@ -59,6 +63,7 @@ impl App {
     }
 }
 
+#[derive(Debug)]
 pub struct ApiError(StatusCode, String);
 
 impl std::fmt::Display for ApiError {
@@ -302,6 +307,24 @@ async fn viewer() -> Html<&'static str> {
 fn assets() -> Router<App> {
     Router::new()
         .route(
+            "/icon.png",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../assets/icon.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/control.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/control.js"),
+                )
+            }),
+        )
+        .route(
             "/style.css",
             get(|| async {
                 (
@@ -460,6 +483,11 @@ async fn boot() -> Result<(), Box<dyn std::error::Error>> {
     let shared = assets()
         .route("/api/info", get(info))
         .route("/media/{kind}", get(media));
+    #[cfg(windows)]
+    let shared = shared.route(
+        "/api/control",
+        post(control::handle).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+    );
     let tests = Router::new()
         .route("/test/ping", get(lan::ping))
         .route("/test/download", get(lan::download))
@@ -493,7 +521,7 @@ async fn boot() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    let mut admin = shared
+    let admin = shared
         .route("/", get(dashboard))
         .route("/watch", get(viewer))
         .route("/api/config", get(config))
@@ -506,9 +534,16 @@ async fn boot() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/override", post(lan::edit))
         .route("/proxy/info", get(proxy_info))
         .route("/proxy/media/{kind}", get(proxy_media));
-    if options.diagnostics {
-        admin = admin.merge(tests);
-    }
+    #[cfg(windows)]
+    let admin = admin.route(
+        "/proxy/control",
+        post(control::proxy).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+    );
+    let admin = if options.diagnostics {
+        admin.merge(tests)
+    } else {
+        admin
+    };
     let admin = admin
         .layer(middleware::from_fn_with_state(app.clone(), local_only))
         .layer(middleware::from_fn(page_headers))

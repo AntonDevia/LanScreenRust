@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#ffd332">
   <title>Просмотр · LanScreenRust</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/icon.png">
+  <script defer src="/control.js"></script>
   <script defer src="/viewer.js"></script>
 </head>
 <body>
@@ -36,6 +38,8 @@
       <div class="player-toolbar">
         <button class="button small" id="disconnect" hidden><svg><use href="/icons.svg#stop"/></svg>Отключиться</button>
         <button class="button small" id="enable-audio" hidden><svg><use href="/icons.svg#sound"/></svg>Включить звук</button>
+        <button class="button small" id="control" hidden>Управление</button>
+        <span id="control-status" role="status"></span>
         <span id="latency" class="field-note"></span>
         <button class="button small" id="fullscreen" title="Выйти из полного экрана — Esc или двойной щелчок"><svg><use href="/icons.svg#expand"/></svg>Полный экран</button>
       </div>

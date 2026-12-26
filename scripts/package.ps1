@@ -39,4 +39,6 @@ Copy-Item -LiteralPath (Join-Path $FfmpegDirectory 'bin/ffmpeg.exe') -Destinatio
 Copy-Item -LiteralPath (Join-Path $FfmpegDirectory 'LICENSE') -Destination (Join-Path $package.FullName 'FFmpeg-LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $FfmpegDirectory 'README.txt') -Destination (Join-Path $package.FullName 'FFmpeg-README.txt') -Force
 Copy-Item -LiteralPath (Join-Path $project 'README.md') -Destination (Join-Path $package.FullName 'README.md') -Force
+Copy-Item -LiteralPath (Join-Path $project 'README.en.md') -Destination (Join-Path $package.FullName 'README.en.md') -Force
+Copy-Item -LiteralPath (Join-Path $project 'assets') -Destination $package.FullName -Recurse -Force
 Compress-Archive -LiteralPath $package.FullName -DestinationPath (Join-Path $output.FullName "$name.zip") -CompressionLevel Optimal -Force

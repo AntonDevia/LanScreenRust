@@ -21,6 +21,7 @@ jobs:
       - name: Build Windows x64
         shell: pwsh
         run: |
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           rustup default stable-x86_64-pc-windows-msvc
           cargo test --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

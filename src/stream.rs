@@ -137,6 +137,8 @@ impl Settings {
 }
 
 pub struct Session {
+    #[cfg(windows)]
+    pub control: Mutex<crate::control::Control>,
     pub settings: Settings,
     pub epoch: Instant,
     pub stop: CancellationToken,
@@ -180,6 +182,8 @@ impl Session {
             .as_ref()
             .map(|_| Arc::new(Track::new(stop.child_token())));
         Self {
+            #[cfg(windows)]
+            control: Mutex::default(),
             buffer_ms: AtomicU32::new(settings.buffer_ms),
             settings,
             epoch: Instant::now(),
@@ -313,6 +317,8 @@ pub async fn available(path: &Path) -> bool {
 }
 
 pub async fn run(app: App, session: Arc<Session>) {
+    #[cfg(windows)]
+    tokio::spawn(crate::control::watch(session.clone()));
     for (name, device, track, bitrate, channels) in [
         (
             "Системный звук",
@@ -359,7 +365,7 @@ pub async fn run(app: App, session: Arc<Session>) {
 }
 
 #[derive(Clone)]
-enum Input {
+pub(crate) enum Input {
     Single(platform::Monitor),
     Tiled(Vec<platform::Monitor>),
     Window(u64),
@@ -394,6 +400,8 @@ async fn video(path: &Path, session: &Session) -> Result<(), String> {
     loop {
         let cursor = follow.then(platform::cursor_monitor).flatten();
         let input = current_input(&session.settings.source, cursor)?;
+        #[cfg(windows)]
+        session.control.lock().unwrap().set_source(input.clone());
         let cancelled = session.stop.child_token();
         let capture = run_video(path, session, &input, &cancelled);
         if !follow {
@@ -537,6 +545,12 @@ fn letterbox(width: u32, height: u32) -> String {
     )
 }
 
+pub(crate) fn tile_size(count: usize, width: u32, height: u32) -> (u32, u32, u32) {
+    let columns = 2.max((count as f64).sqrt().ceil() as u32);
+    let rows = (count as u32).div_ceil(columns);
+    (columns, width / columns / 2 * 2, height / rows / 2 * 2)
+}
+
 fn video_command(
     path: &Path,
     settings: &Settings,
@@ -604,10 +618,7 @@ fn video_command(
             command.args(["-vf", &letterbox(width, height)]);
         }
         Input::Tiled(monitors) => {
-            let columns = 2.max((monitors.len() as f64).sqrt().ceil() as u32);
-            let rows = (monitors.len() as u32).div_ceil(columns);
-            let tile_w = width / columns / 2 * 2;
-            let tile_h = height / rows / 2 * 2;
+            let (columns, tile_w, tile_h) = tile_size(monitors.len(), width, height);
             let mut filters = String::new();
             let mut labels = String::new();
             let mut layout = Vec::new();

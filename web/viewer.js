@@ -29,6 +29,7 @@ const mediaPath = (name) => target ? `/proxy/media/${name}?url=${encodeURICompon
 const local = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
 $('back-client').hidden = !local;
 $('test-view').hidden = Boolean(target) || local;
+const remote = createRemoteControl();
 
 function show(text, revealPlay = false) {
   $('screen-overlay').hidden = false;
@@ -199,6 +200,7 @@ function wantedTracks() {
 }
 
 function stopPlayback() {
+  remote.release();
   active = false;
   needsAnchor = true;
   buffering = true;
@@ -409,6 +411,7 @@ async function updateInfo() {
       for (const name of running.keys()) if (!tracks.includes(name)) stopTrack(name);
       for (const name of tracks) startTrack(name);
     }
+    remote.refresh();
   } catch (error) {
     if (!active || !running.get('video')?.ready) {
       state('error', 'Нет соединения');
@@ -462,13 +465,13 @@ async function toggleFullscreen() {
 }
 
 $('fullscreen').addEventListener('click', toggleFullscreen);
-video.addEventListener('dblclick', toggleFullscreen);
+video.addEventListener('dblclick', () => { if (!remote.controlling()) toggleFullscreen(); });
 document.addEventListener('keydown', (event) => {
   if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
   if (embedded && event.key === 'Escape' && document.body.classList.contains('video-fullscreen')) {
     event.preventDefault();
     window.ipc.postMessage(JSON.stringify({ action: 'exit_fullscreen' }));
-  } else if (event.code === 'KeyF' && (event.target === screen || event.target === video)) {
+  } else if (!remote.controlling() && event.code === 'KeyF' && (event.target === screen || event.target === video)) {
     event.preventDefault();
     toggleFullscreen();
   }
@@ -530,10 +533,14 @@ if (embedded) {
     name: $('viewer-host').textContent,
     state: $('viewer-state').querySelector('span').textContent,
     reserve: $('latency').textContent,
+    can_control: remote.available(),
+    control: remote.status(),
+    requesting: remote.requesting(),
+    controlling: remote.controlling(),
     outputs: [...$('sink').options].filter((option) => option.value !== 'choose')
       .map((option) => [option.value, option.textContent]),
   }));
-  setInterval(sendState, 500);
+  setInterval(sendState, 250);
 }
 
 $('test-view').addEventListener('click', async () => {

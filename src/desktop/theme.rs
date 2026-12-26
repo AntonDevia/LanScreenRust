@@ -59,6 +59,7 @@ pub fn apply(ctx: &egui::Context) {
             widget.bg_stroke = Stroke::new(1.4_f32, INK);
             widget.corner_radius = CornerRadius::same(6);
         }
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(220, 213, 200);
         style.visuals = visuals;
         style.spacing.interact_size.y = 31.0;
         style.spacing.item_spacing = vec2(9.0, 7.0);
@@ -123,7 +124,8 @@ pub fn folder(ui: &mut egui::Ui, accent: Color32, content: impl FnOnce(&mut egui
         StrokeKind::Inside,
     );
     ui.add_space(12.0);
-    panel(PAPER).show(ui, |ui| {
+    let margin = if ui.available_width() < 430.0 { 12 } else { 17 };
+    panel(PAPER).inner_margin(margin).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         content(ui);
     });
@@ -174,6 +176,11 @@ pub fn tile(ui: &mut egui::Ui, icon: Icon, accent: Color32) {
 }
 
 pub fn title(ui: &mut egui::Ui, text: &str, caption: &str, color: Color32, icon: Icon) {
+    if ui.available_width() < 310.0 {
+        ui.label(bold(text, 20.0));
+        ui.add_space(3.0);
+        return;
+    }
     ui.horizontal(|ui| {
         tile(ui, icon, color);
         ui.vertical(|ui| {
@@ -195,15 +202,20 @@ pub fn button(ui: &mut egui::Ui, text: &str, fill: Color32, enabled: bool) -> bo
     let label = ui
         .painter()
         .layout_no_wrap(text.into(), FontId::new(13.5, bold_family()), color);
+    let compact_height = ui.ctx().content_rect().height() < 740.0;
+    let height = if compact_height { 32.0 } else { 39.0 };
     let size = vec2(
-        (label.size().x + 25.0).max(44.0),
-        if fill == YELLOW { 44.0 } else { 39.0 },
+        (label.size().x + 25.0)
+            .max(ui.spacing().interact_size.x)
+            .max(44.0),
+        if fill == YELLOW { height + 5.0 } else { height },
     );
-    let (rect, response) = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.allocate_exact_size(size, egui::Sense::click())
-        })
-        .inner;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
     let press = ui.ctx().animate_bool_with_time(
         response.id,
